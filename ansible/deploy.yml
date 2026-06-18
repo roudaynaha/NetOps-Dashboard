@@ -1,0 +1,135 @@
+---
+# ============================================================
+#  Playbook Ansible — Déploiement NetOps Dashboard
+# ============================================================
+- name: Déploiement NetOps Dashboard
+  hosts: servers
+  become: yes
+  vars:
+    app_dir: /opt/netops-dashboard
+    docker_compose_version: "2.23.0"
+    repo_url: "https://github.com/roudaynaha/NetOps-Dashboard.git"
+
+  tasks:
+    # ── 1. Prérequis système ─────────────────────────────────
+    - name: Mise à jour du système
+      apt:
+        update_cache: yes
+        upgrade: dist
+      when: ansible_os_family == "Debian"
+
+    - name: Installer les dépendances
+      apt:
+        name:
+          - git
+          - curl
+          - wget
+          - ca-certificates
+          - apt-transport-https
+          - software-properties-common
+          - gnupg
+        state: present
+      when: ansible_os_family == "Debian"
+
+    # ── 2. Installation Docker ───────────────────────────────
+    - name: Ajouter la clé GPG Docker
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Ajouter le dépôt Docker
+      apt_repository:
+        repo: deb https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Installer Docker
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: yes
+      when: ansible_os_family == "Debian"
+
+    - name: Démarrer et activer Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Ajouter l'utilisateur au groupe docker
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+
+    # ── 3. Déploiement Application ───────────────────────────
+    - name: Créer le répertoire de l'application
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0755'
+
+    - name: Cloner/mettre à jour le dépôt
+      git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: main
+        force: yes
+      become_user: "{{ ansible_user }}"
+
+    - name: Arrêter les services existants
+      command: docker compose down --remove-orphans
+      args:
+        chdir: "{{ app_dir }}"
+      ignore_errors: yes
+
+    - name: Construire les images
+      command: docker compose build --no-cache
+      args:
+        chdir: "{{ app_dir }}"
+      become_user: "{{ ansible_user }}"
+
+    - name: Démarrer les services
+      command: docker compose up -d
+      args:
+        chdir: "{{ app_dir }}"
+      become_user: "{{ ansible_user }}"
+
+    # ── 4. Vérifications ─────────────────────────────────────
+    - name: Attendre le démarrage (30s)
+      pause:
+        seconds: 30
+
+    - name: Vérifier le backend
+      uri:
+        url: http://localhost:8000/health
+        status_code: 200
+      register: health_check
+      retries: 5
+      delay: 10
+
+    - name: Statut des conteneurs
+      command: docker compose ps
+      args:
+        chdir: "{{ app_dir }}"
+      register: compose_status
+
+    - name: Afficher le statut
+      debug:
+        msg: "{{ compose_status.stdout_lines }}"
+
+    - name: Résumé du déploiement
+      debug:
+        msg:
+          - "✅ Déploiement réussi!"
+          - "🌐 Frontend: http://{{ ansible_host }}:3000"
+          - "🔌 API: http://{{ ansible_host }}:8000"
+          - "📚 Docs: http://{{ ansible_host }}:8000/docs"
